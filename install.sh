@@ -275,10 +275,10 @@ probe_sni_target() {
     local host="$1" out ms=""
     if command -v timeout >/dev/null 2>&1; then
         out=$(timeout 5 openssl s_client -connect "$host:443" -servername "$host" \
-            -tls1_3 -alpn h2 -brief </dev/null 2>&1) || return 1
+            -tls1_3 -alpn h2 </dev/null 2>&1) || return 1
     else
         out=$(openssl s_client -connect "$host:443" -servername "$host" \
-            -tls1_3 -alpn h2 -brief </dev/null 2>&1) || return 1
+            -tls1_3 -alpn h2 </dev/null 2>&1) || return 1
     fi
     grep -qi 'TLSv1\.3' <<<"$out" || return 1
     grep -qi 'ALPN.*h2' <<<"$out" || return 1
@@ -2206,11 +2206,18 @@ ensure_dependencies() {
     local -A pkg_of=(
         [curl]=curl [openssl]=openssl [sed]=sed [awk]=gawk
         [ip]=iproute2 [ss]=iproute2 [getent]=libc-bin [lsof]=lsof
+        [nft]=nftables
     )
 
     for tool in curl openssl sed awk ip ss getent lsof; do
         command -v "$tool" >/dev/null 2>&1 || need+=("$tool")
     done
+
+    if [[ "${ENABLE_HY2:-1}" -eq 1 && "${ENABLE_PORT_HOP:-1}" -eq 1 ]]; then
+        if ! command -v nft >/dev/null 2>&1 && ! command -v iptables >/dev/null 2>&1; then
+            need+=(nft)
+        fi
+    fi
 
     local need_qr=0
     command -v qrencode >/dev/null 2>&1 || need_qr=1
@@ -2243,8 +2250,8 @@ ensure_dependencies() {
 
     if [[ ${#pkgs[@]} -gt 0 ]]; then
         echo "安装缺失依赖: ${pkgs[*]}..." >&2
-        DEBIAN_FRONTEND=noninteractive apt-get update -y >&2 || true
-        if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" >&2; then
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -y >&2 || true
+        if ! DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "${pkgs[@]}" >&2; then
             echo "错误：依赖安装失败，请检查网络或源后重试" >&2
             return 1
         fi
@@ -2253,9 +2260,9 @@ ensure_dependencies() {
 
     if [[ $need_qr -eq 1 ]]; then
         if [[ ${#pkgs[@]} -eq 0 ]]; then
-            DEBIAN_FRONTEND=noninteractive apt-get update -y >&2 || true
+            DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 update -y >&2 || true
         fi
-        DEBIAN_FRONTEND=noninteractive apt-get install -y qrencode >&2 || \
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y qrencode >&2 || \
             echo "提示：可选依赖 qrencode 安装失败，终端二维码将降级为纯链接输出" >&2
     fi
 }
