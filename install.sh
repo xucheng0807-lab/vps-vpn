@@ -36,6 +36,7 @@ Options:
   --hy2-up MBPS       可选：设置 HY2 上行带宽（Mbps），与 --hy2-down 同时指定可启用 Brutal
   --hy2-down MBPS     可选：设置 HY2 下行带宽（Mbps），与 --hy2-up 同时指定可启用 Brutal
   --no-hy2            不部署 Hysteria 2，仅保留 VLESS + REALITY
+  --global            客户端配置采用全局代理模式（不区分国内外流量，仅局域网与 VPS IP 直连）
   --upgrade           即使已安装满足版本的 sing-box，也强制升级到脚本目标版本
   --skip-deps         跳过自动安装系统依赖（已自行备好环境时使用）
   --help              显示此帮助信息
@@ -77,6 +78,8 @@ parse_args() {
     HY2_UP=""
     HY2_DOWN=""
     HY2_BW_EXPLICIT=0
+    GLOBAL_PROXY=0
+    GLOBAL_PROXY_EXPLICIT=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -158,6 +161,11 @@ parse_args() {
                 ;;
             --no-hy2)
                 ENABLE_HY2=0
+                shift
+                ;;
+            --global)
+                GLOBAL_PROXY=1
+                GLOBAL_PROXY_EXPLICIT=1
                 shift
                 ;;
             --upgrade)
@@ -517,6 +525,13 @@ generate_credentials() {
             changed=1
         fi
 
+        # Optional global proxy mode reconciliation.
+        if [[ "${GLOBAL_PROXY_EXPLICIT:-0}" -eq 0 && -n "${STATE_GLOBAL_PROXY:-}" ]]; then
+            GLOBAL_PROXY="$STATE_GLOBAL_PROXY"
+        elif [[ "${GLOBAL_PROXY_EXPLICIT:-0}" -eq 1 && "${STATE_GLOBAL_PROXY:-0}" != "${GLOBAL_PROXY:-0}" ]]; then
+            changed=1
+        fi
+
         # Backfill Hysteria 2 credentials when upgrading a legacy state.env.
         if [[ "${ENABLE_HY2:-1}" -eq 1 ]]; then
             if [[ -z "${HY2_PORT:-}" ]]; then
@@ -618,6 +633,9 @@ load_state() {
             HY2_CERT_FINGERPRINT)
                 [[ -z "$value" || "$value" =~ $HEX_RE ]] || { echo "错误：state.env 中 HY2_CERT_FINGERPRINT 格式无效" >&2; return 1; }
                 HY2_CERT_FINGERPRINT="$value" ;;
+            GLOBAL_PROXY)
+                [[ -z "$value" || "$value" == "0" || "$value" == "1" ]] || { echo "错误：state.env 中 GLOBAL_PROXY 格式无效" >&2; return 1; }
+                STATE_GLOBAL_PROXY="$value" ;;
             *) ;;  # unknown key: ignore, never evaluate
         esac
         n=$((n + 1))
@@ -652,6 +670,7 @@ save_state() {
         printf 'HY2_UP=%s\n' "${HY2_UP:-}"
         printf 'HY2_DOWN=%s\n' "${HY2_DOWN:-}"
         printf 'HY2_CERT_FINGERPRINT=%s\n' "${HY2_CERT_FINGERPRINT:-}"
+        printf 'GLOBAL_PROXY=%s\n' "${GLOBAL_PROXY:-0}"
     } > "$tmp"
     mv -f "$tmp" "$STATE_DIR/state.env"
     chmod 600 "$STATE_DIR/state.env"
@@ -939,10 +958,16 @@ dns:
   direct-nameserver:
     - https://223.5.5.5/dns-query#DIRECT
     - https://1.12.12.12/dns-query#DIRECT
+YAML
+    if [[ "${GLOBAL_PROXY:-0}" -ne 1 ]]; then
+        cat <<'YAML'
   nameserver-policy:
     "rule-set:private_domain,cn_domain":
       - https://223.5.5.5/dns-query#DIRECT
       - https://1.12.12.12/dns-query#DIRECT
+YAML
+    fi
+    cat <<'YAML'
   nameserver:
     - https://1.1.1.1/dns-query#Proxy
     - https://8.8.8.8/dns-query#Proxy
@@ -951,6 +976,20 @@ YAML
 }
 
 client_yaml_footer() {
+    if [[ "${GLOBAL_PROXY:-0}" -eq 1 ]]; then
+        cat <<'YAML'
+
+rules:
+  - "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
+  - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
+  - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
+  - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+  - "IP-CIDR,{{PUBLIC_IP}}/32,DIRECT,no-resolve"
+  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+  - "MATCH,Proxy"
+YAML
+        return 0
+    fi
     cat <<'YAML'
 
 rule-providers:
@@ -988,6 +1027,8 @@ rules:
   - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
   - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
   - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+  - "IP-CIDR,{{PUBLIC_IP}}/32,DIRECT,no-resolve"
+  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
   - "RULE-SET,private_domain,DIRECT"
   - "RULE-SET,private_ip,DIRECT,no-resolve"
   - "RULE-SET,cn_domain,DIRECT"
